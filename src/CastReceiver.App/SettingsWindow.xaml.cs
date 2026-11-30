@@ -51,7 +51,7 @@ public partial class SettingsWindow : Window
         SwAutoStart.IsChecked = s.AutoStartMiracast;
         SwConfirm.IsChecked = s.MiracastConfirmConnection;
         SwMute.IsChecked = s.MuteAudio;
-        SwAirPlay.IsChecked = s.AutoStartAirPlay;
+        SwAirPlay.IsChecked = s.AirPlayEnabled;
         SwAudioSwitch.IsChecked = s.AudioSwitchEnabled;
         SwAudioRestore.IsChecked = s.AudioSwitchRestore;
         _ = LoadAudioEndpointsAsync(s);   // 枚举播放设备是异步的，先让窗口显示出来
@@ -250,10 +250,13 @@ public partial class SettingsWindow : Window
     private void RefreshNetworkText()
     {
         var lan = _host.Lan;
+        string category = _host.NetworkCategory;
+        if (category.Equals("Public", StringComparison.OrdinalIgnoreCase))
+            category += "（公用；手机搜不到时可点下面「一键放行网络」切换为专用）";
         TxtNetwork.Text =
             $"网卡　　{(lan is null ? "未找到" : lan.Description)}\n" +
             $"本机地址　{(lan is null ? "-" : lan.Address.ToString())}\n" +
-            $"网络位置　{_host.NetworkCategory}\n" +
+            $"网络位置　{category}\n" +
             $"防火墙　　{(_host.FirewallRulePresent ? "已放行" : "未放行")}\n" +
             $"镜像流　　{_host.Miracast.StreamInfo}";
     }
@@ -1650,7 +1653,7 @@ public partial class SettingsWindow : Window
         s.AutoStartMiracast = SwAutoStart.IsChecked == true;
         s.MiracastConfirmConnection = SwConfirm.IsChecked == true;
         s.MuteAudio = SwMute.IsChecked == true;
-        s.AutoStartAirPlay = SwAirPlay.IsChecked == true;
+        s.AirPlayEnabled = SwAirPlay.IsChecked == true;
         s.AudioSwitchEnabled = SwAudioSwitch.IsChecked == true;
         s.AudioSwitchRestore = SwAudioRestore.IsChecked == true;
         if (CmbAudioTarget.SelectedItem is AudioEndpoint target)
@@ -1704,6 +1707,7 @@ public partial class SettingsWindow : Window
         RefreshAntiCaptureState();
         RefreshHotkeyState();
         _host.Miracast.MuteAudio = s.MuteAudio;
+        if (_host.Miracast.ConnectionCount > 0) _ = _host.Miracast.ReapplyStreamPreferencesAsync();
         _host.Miracast.PrivacyLog = s.PrivacyLog;
         _host.Miracast.AllowConnectionTakeover = s.AllowConnectionTakeover;
         _host.Miracast.TransmitKeyboard = s.KeyboardBackchannel;   // 连接时才应用，改完重连一次生效
@@ -1713,8 +1717,8 @@ public partial class SettingsWindow : Window
         _host.Log.PrivacyMode = s.PrivacyLog;
 
         // AirPlay 开关立即生效：打开就广播，关掉就停（不需要重启）
-        if (s.AutoStartAirPlay && !_host.AirPlay.IsRunning) _host.StartAirPlay();
-        else if (!s.AutoStartAirPlay && _host.AirPlay.IsRunning) _host.StopAirPlay();
+        if (s.AirPlayEnabled && !_host.AirPlay.IsRunning) _host.StartAirPlay();
+        else if (!s.AirPlayEnabled && _host.AirPlay.IsRunning) _host.StopAirPlay();
     }
 
     private void BtnSave_Click(object sender, RoutedEventArgs e) => AutoSave();

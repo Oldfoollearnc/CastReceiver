@@ -168,7 +168,7 @@ public sealed class CastAppHost : IDisposable
     /// <summary>启动 AirPlay 接收端（同步：只是绑端口 + 广播，很快）。返回是否已运行。</summary>
     public bool StartAirPlay()
     {
-        if (!Settings.AutoStartAirPlay)
+        if (!Settings.AirPlayEnabled)
         {
             return false;
         }

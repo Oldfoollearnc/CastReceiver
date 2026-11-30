@@ -222,6 +222,10 @@ public sealed class MiracastService : IDisposable
         await StopAsync().ConfigureAwait(false);
         _lastError = null;
         _lastRequireConfirm = requireConfirm;
+        // 新会话开始前清掉上一场留下的“已收到画面”标记，否则“连上后 10 秒没画面”的检测会失效
+        _mediaSourceAtUtc = null;
+        _connectedAtUtc = DateTime.UtcNow;
+        _staleStreak = 0;
         _cts = new CancellationTokenSource();
 
         try
@@ -246,8 +250,39 @@ public sealed class MiracastService : IDisposable
                                  : MiracastReceiverAuthorizationMethod.None;
             settings.RequireAuthorizationFromKnownTransmitters = false;
 
-            var applied = await WithTimeoutAsync(_receiver.DisconnectAllAndApplySettingsAsync(settings).AsTask(ct), 15, "应用接收端设置")
-                .ConfigureAwait(false);
+            MiracastReceiverApplySettingsResult applied;
+            try
+            {
+                applied = await WithTimeoutAsync(_receiver.DisconnectAllAndApplySettingsAsync(settings).AsTask(ct), 15, "应用接收端设置")
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+            {
+                // 实测偶发 UnauthorizedAccessException：上一场会话/系统 CastSrv 还没完全释放。
+                // 早先直接放弃，于是设备名改不掉、配对策略也落不下去（手机每次都要重新确认）。
+                // 等半秒重试一次，绝大多数情况第二次就成功。
+                _log.Warn("miracast", $"应用接收端设置被拒绝（{Describe(ex)}），500ms 后重试一次");
+                await Task.Delay(500, ct).ConfigureAwait(false);
+                applied = await WithTimeoutAsync(_receiver.DisconnectAllAndApplySettingsAsync(settings).AsTask(ct), 15, "应用接收端设置（重试）")
+                    .ConfigureAwait(false);
+            }
+
+            // 平台也可能不抛异常，而是直接返回 AccessDenied 结果（实测最常见）。
+            // 微软文档写明：系统（Windows 设置 → 投影到此电脑）已经启用无线显示时，
+            // 设置项归系统管，本程序改不了 —— 这种情况重试多少次都没用，直接说清楚。
+            if (applied.Status == MiracastReceiverApplySettingsStatus.AccessDenied)
+            {
+                _log.Warn("miracast",
+                    "无线显示设置由 Windows「投影到此电脑」接管，本程序无法修改设备名/配对方式（系统限制）");
+            }
+            else if (applied.Status != MiracastReceiverApplySettingsStatus.Success)
+            {
+                _log.Warn("miracast", $"应用接收端设置返回 {applied.Status}（{Describe(applied.ExtendedError)}），500ms 后重试一次");
+                await Task.Delay(500, ct).ConfigureAwait(false);
+                applied = await WithTimeoutAsync(_receiver.DisconnectAllAndApplySettingsAsync(settings).AsTask(ct), 15, "应用接收端设置（重试）")
+                    .ConfigureAwait(false);
+            }
+
             if (applied.Status != MiracastReceiverApplySettingsStatus.Success && wantPin)
             {
                 // 有些手机/驱动不支持 PIN 配对：退回「本机确认」，不因此让用户投不上屏
@@ -394,7 +429,13 @@ public sealed class MiracastService : IDisposable
         // 停止监听 = 本次投屏结束：连接计数必须归零，否则界面会一直以为还在投屏
         _connectionCount = 0;
         _activeConnections.Clear();
+        _mediaSourceAtUtc = null;
+        _connectedAtUtc = DateTime.UtcNow;
+        _staleStreak = 0;
         StreamInfo = "未知";
+        // QueryStatus 在 _receiver 为空时会回退到 _lastStatus；这里必须同步成“未监听”，
+        // 否则停掉接收端后界面仍显示“等待手机连接”。
+        _lastStatus = new MiracastStatus(false, "NotListening", _lastStatus.WiFiStatus, 0, DeviceName, _lastError);
 
         if (_session is not null)
         {
@@ -407,6 +448,9 @@ public sealed class MiracastService : IDisposable
         if (_receiver is not null)
         {
             try { _receiver.StatusChanged -= OnReceiverStatusChanged; } catch { }
+            // MiracastReceiver 没有公开的 Dispose/Close（WinRT 投影里不是 IClosable），
+            // 只能解除事件引用后交给 GC；会话对象本身已经 Dispose。
+            _receiver = null;
         }
         _log.Info("miracast", "系统投屏监听已停止");
         RaiseStatus();
@@ -444,38 +488,29 @@ public sealed class MiracastService : IDisposable
                 // ③ 连上了但 10 秒还没收到画面（媒体源）——"假连接"：手机显示已投屏，电脑这边一片黑
                 bool noMedia = _connectionCount > 0 && _mediaSourceAtUtc is null
                                && (DateTime.UtcNow - _connectedAtUtc).TotalSeconds > 10;
-                // ④ 平台已经不再报告 Connected，但本地还记着连接 —— 手机那边其实早就断了，
-                //    这种残留状态会让手机重连时被拒（表现为"点连接要等很久，重启程序才能秒连"）
-                bool staleCount = _connectionCount > 0 && !pending
-                                  && status.ListeningStatus == MiracastReceiverListeningStatus.Listening
-                                  && (DateTime.UtcNow - _connectedAtUtc).TotalSeconds > 6;
 
-                if (noMedia || staleCount) _staleStreak++;
+                // 注意：**不能**拿 "ListeningStatus == Listening 且已有连接超过 6 秒" 当失效。
+                // 平台在正常投屏期间本来就一直是 Listening（没有 Connected 这个枚举值），
+                // 早先的 staleCount 判定会把每一场正常投屏在约 12 秒后判死、清空连接计数，
+                // 界面于是显示“没在投屏/等待连接”，实际画面却还在走。真实断开由 Disconnected 事件负责。
+
+                if (noMedia) _staleStreak++;
                 else if (!lostListening && !pendingStuck) _staleStreak = 0;
 
-                if (_staleStreak >= 4)
-                {
-                    _staleStreak = 0;
-                    _log.Warn("miracast", "连接反复异常，提示用户复位手机端");
-                    Notice?.Invoke("连接状态反复异常：请在手机上关闭再打开「无线投屏」，或关掉手机 Wi-Fi 重开");
-                    _connectionCount = 0;
-                    _mediaSourceAtUtc = null;
-                }
-
-                // ⑤ 空闲太久：静默重建一次广播。
+                // ④ 空闲太久：静默重建一次广播。
                 //    "手机搜不到设备、重启程序就好" 的本质就是重建广播；这里让它自动发生。
                 bool idleRefresh = IdleBroadcastRefreshMinutes > 0
                                    && _connectionCount == 0 && !pending && _mediaSourceAtUtc is null
                                    && status.ListeningStatus == MiracastReceiverListeningStatus.Listening
                                    && (DateTime.UtcNow - _sessionStartedUtc).TotalMinutes >= IdleBroadcastRefreshMinutes;
 
-                if (!lostListening && !pendingStuck && !noMedia && !staleCount && !idleRefresh)
+                if (!lostListening && !pendingStuck && !noMedia && !idleRefresh)
                 {
                     recoveries = 0;
                     continue;
                 }
 
-                if (idleRefresh && !lostListening && !pendingStuck && !noMedia && !staleCount)
+                if (idleRefresh && !lostListening && !pendingStuck && !noMedia)
                 {
                     // 空闲刷新：不打扰用户，只记日志
                     _log.Info("miracast", $"空闲超过 {IdleBroadcastRefreshMinutes} 分钟，自动重建广播以保持可被发现");
@@ -485,7 +520,10 @@ public sealed class MiracastService : IDisposable
                     _session = null;
                     await Task.Delay(400, ct).ConfigureAwait(false);
                     _recoveryDepth = 0;
-                    var idleResult = await StartAsync(idleName, _lastRequireConfirm, ct).ConfigureAwait(false);
+                    // 关键：这里**不能**把看门狗自己的 ct 传进去。StartAsync 开头会 StopAsync()，
+                    // 而 StopAsync 取消的正是这个 ct —— 于是 10 分钟一次的空闲刷新必然
+                    // 以 TaskCanceledException 失败，还顺手把 CastSrv 杀掉、接收端彻底停摆。
+                    var idleResult = await StartAsync(idleName, _lastRequireConfirm, CancellationToken.None).ConfigureAwait(false);
                     if (!idleResult.Success) _log.Warn("miracast", "空闲刷新广播失败：" + idleResult.Message);
                     await Task.Delay(1500, ct).ConfigureAwait(false);
                     continue;
@@ -517,7 +555,9 @@ public sealed class MiracastService : IDisposable
 
                 await Task.Delay(700 + recoveries * 400, ct).ConfigureAwait(false);
                 _recoveryDepth = 0;   // 允许 StartAsync 内部再自愈一次
-                var result = await StartAsync(name, _lastRequireConfirm, ct).ConfigureAwait(false);
+                // 同上：旧看门狗的 ct 会在 StartAsync 内部的 StopAsync 里被取消。
+                // 用 None 让重建真正跑完；新会话会启动自己的看门狗。
+                var result = await StartAsync(name, _lastRequireConfirm, CancellationToken.None).ConfigureAwait(false);
                 if (result.Success) Notice?.Invoke("接收端已自动恢复");
                 await Task.Delay(1500, ct).ConfigureAwait(false);
             }
@@ -528,20 +568,28 @@ public sealed class MiracastService : IDisposable
     /// <summary>
     /// 向发送端申请视频流参数——接收端能做的最直接的延迟优化：
     /// 分辨率/码率越低，手机编码、无线传输、本机解码三段耗时都会下降。
+    /// 返回 false 表示平台此刻还不让改（常见于刚连上、媒体源还没起来），调用方可以稍后重试。
     /// </summary>
-    public void ApplyStreamPreferences(MiracastReceiverConnection? connection)
+    public bool ApplyStreamPreferences(MiracastReceiverConnection? connection)
     {
         try
         {
             var control = connection?.StreamControl;
-            if (control is null) return;
+            if (control is null) return false;
             control.MuteAudio = MuteAudio;
-            if (LowLatency || QualityPreset != "HighQuality")
+
+            // 历史配置里可能出现 LowLatency=true + QualityPreset=HighQuality 的矛盾组合
+            // （旧版主界面按钮只改了 LowLatency）。以“延迟优先”为准，避免用户点了还更卡。
+            string preset = LowLatency && string.Equals(QualityPreset, "HighQuality", StringComparison.OrdinalIgnoreCase)
+                ? "LowLatency"
+                : QualityPreset;
+
+            if (preset != "HighQuality")
             {
                 // 该类型不可自行 new（无公共构造函数），必须拿平台给的对象再改
                 var settings = control.GetVideoStreamSettings();
-                if (settings is null) { StreamInfo = "平台未返回可改的流参数"; return; }
-                (int w, int h, int bitrate, string name) = QualityPreset switch
+                if (settings is null) { StreamInfo = "平台未返回可改的流参数"; return false; }
+                (int w, int h, int bitrate, string name) = preset switch
                 {
                     "HighQuality" => (1920, 1080, 20_000_000, "高画质 1920×1080@20Mbps"),
                     "Balanced" => (1920, 1080, 8_000_000, "均衡 1920×1080@8Mbps"),
@@ -568,8 +616,32 @@ public sealed class MiracastService : IDisposable
                 catch { StreamInfo = "画质优先（手机自定）"; }
                 _log.Info("miracast", StreamInfo);
             }
+            return true;
         }
-        catch (Exception ex) { _log.Warn("miracast", $"应用视频流参数失败：{ex.Message}"); }
+        catch (Exception ex)
+        {
+            // 早先只打 ex.Message，平台异常常常是空消息，日志里只剩“应用视频流参数失败：”，
+            // 完全看不出原因。类型 + HResult 至少能判断是“还没准备好”还是“参数被拒绝”。
+            _log.Warn("miracast", $"应用视频流参数失败：{ex.GetType().Name}(0x{ex.HResult:X8}) {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 媒体源就绪后再申请一次流参数。
+    /// 平台在 ConnectionCreated 阶段常常还没开放 StreamControl（实测每次都抛异常），
+    /// 于是“低延迟 720p/4Mbps”从未真正下发，手机一直按默认高码率推流，延迟自然高。
+    /// 这里在画面到达后做几次短重试，成功一次就停。
+    /// </summary>
+    private async Task ApplyStreamPreferencesWhenReadyAsync(MiracastReceiverConnection? connection)
+    {
+        if (connection is null) return;
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            try { await Task.Delay(400 + attempt * 600).ConfigureAwait(false); } catch { return; }
+            if (!_activeConnections.Contains(connection)) return;
+            if (ApplyStreamPreferences(connection)) return;
+        }
     }
 
     /// <summary>
@@ -781,6 +853,9 @@ public sealed class MiracastService : IDisposable
             _log.Info("miracast", $"已收到手机画面媒体源：{(source is null ? "null" : "MediaSource")}");
             if (source is null) return;
             _mediaSourceAtUtc = DateTime.UtcNow;
+            // 连接刚建立时平台往往还不让改流参数；画面到达后再试，直到低延迟档真正下发
+            foreach (var connection in _activeConnections.ToArray())
+                _ = ApplyStreamPreferencesWhenReadyAsync(connection);
             // 光标通道：手机端若有鼠标指针也可显示
             try
             {

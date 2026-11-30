@@ -43,8 +43,15 @@ public sealed class CastSettings
     /// <summary>是否随程序启动自动开启系统投屏（Miracast）监听。默认开启，用户无需任何点击。</summary>
     public bool AutoStartMiracast { get; set; } = true;
 
-    /// <summary>是否随程序启动自动开启 AirPlay 接收端（让 iPhone/iPad 也能投屏）。默认开启。</summary>
-    public bool AutoStartAirPlay { get; set; } = true;
+    /// <summary>
+    /// 是否启用 AirPlay 接收端（让 iPhone / iPad 也能投屏）。**默认关闭**。
+    ///
+    /// 安卓走系统「无线投屏」（Miracast），不需要 AirPlay；默认关掉后程序不绑 AirPlay 端口、
+    /// 不广播 mDNS 服务，减少后台开销和“设备列表里出现两个本机”的困惑。
+    /// 升级说明：旧配置里的 <c>AutoStartAirPlay</c> 不再读取（属性已改名），所以新老用户升级后
+    /// 都是关闭状态，需要苹果投屏时在 设置 → 通用 里手动打开。
+    /// </summary>
+    public bool AirPlayEnabled { get; set; }
 
     /// <summary>AirPlay 的设备地址（mDNS 的 deviceid，以及 _raop 实例名前缀）。</summary>
     public string AirPlayMac { get; set; } = "7A:1B:2C:3D:4E:5F";

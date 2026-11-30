@@ -13,7 +13,11 @@ internal static class Program
         // 网络修复这类"工具模式"不启动界面，直接做完就退出
         if (args.Any(a => a.Equals("--fix-network", StringComparison.OrdinalIgnoreCase)))
         {
-            bool setPrivate = args.Any(a => a.Equals("--set-private", StringComparison.OrdinalIgnoreCase));
+            // 历史坑：提权参数曾写成 --private，而这里只认 --set-private，
+            // 结果“一键准备”只加了防火墙规则、网络位置一直是公用，黄色提示永远消不掉。
+            // 两个都认，避免调用方/旧版本参数再次对不上。
+            bool setPrivate = args.Any(a => a.Equals("--set-private", StringComparison.OrdinalIgnoreCase)
+                                            || a.Equals("--private", StringComparison.OrdinalIgnoreCase));
             bool disableHotspot = args.Any(a => a.Equals("--disable-hotspot", StringComparison.OrdinalIgnoreCase));
             bool cleanupFirewall = args.Any(a => a.Equals("--cleanup-firewall", StringComparison.OrdinalIgnoreCase));
             string iface = "";

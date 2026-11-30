@@ -41,6 +41,8 @@ public partial class MainWindow : Window
     private MiracastStatus _mirrorStatus = new(false, "Unknown", "Unknown", 0, "", null);
     private bool _closing;
     private bool _busyPrepare;
+    /// <summary>网络探测要起 netsh / PowerShell 子进程；定时器与「一键准备」可能同时触发，禁止叠加。</summary>
+    private bool _netPollBusy;
     private bool _suppressToggle;
     private bool _mirrorBusy;
     private string _busyText = "";
@@ -343,7 +345,7 @@ public partial class MainWindow : Window
             {
                 await StartMirrorAsync(showError: false);   // 内部同时会拉起 AirPlay
             }
-            else if (_host.Settings.AutoStartAirPlay && !_host.AirPlay.IsRunning)
+            else if (_host.Settings.AirPlayEnabled && !_host.AirPlay.IsRunning)
             {
                 _host.StartAirPlay();
             }
@@ -2179,7 +2181,7 @@ public partial class MainWindow : Window
         {
             await Task.Delay(1500);
             if (_closing) return;
-            if (!_host.FirewallRulePresent || !_host.NetworkCategory.Equals("Private", StringComparison.OrdinalIgnoreCase))
+            if (!_host.FirewallRulePresent)
             {
                 AppendEvent("网络未放行，等待你点「一键准备」");
                 RefreshUi();
@@ -2192,7 +2194,8 @@ public partial class MainWindow : Window
     }
     private async Task PollNetworkAsync()
     {
-        if (_closing) return;
+        if (_closing || _netPollBusy) return;
+        _netPollBusy = true;
         try
         {
             var (lan, category, firewall, wlan) = await Task.Run(() =>
@@ -2227,6 +2230,7 @@ public partial class MainWindow : Window
             }, DispatcherPriority.Background);
         }
         catch (Exception ex) { _host.Log.Debug("ui", $"网络轮询异常：{ex.Message}"); }
+        finally { _netPollBusy = false; }
     }
 
     // ------------------------------------------------------------------ 界面刷新
@@ -2379,8 +2383,10 @@ public partial class MainWindow : Window
         bool listening = _host.Miracast.IsListening;
         bool mirroring = AnyMirroring;
         bool pending = _mirrorStatus.ListeningStatus.Contains("Pending", StringComparison.OrdinalIgnoreCase);
-        bool networkReady = _host.NetworkCategory.Equals("Private", StringComparison.OrdinalIgnoreCase)
-                            && _host.FirewallRulePresent;
+        // 防火墙放行才是投屏能不能工作的硬条件；网络位置“公用”只是会让部分设备发现方式受限。
+        // 早先这里要求两者同时满足，于是网络位置因组策略/权限改不动时，点完「一键准备」
+        // 黄色提示仍会永远挂着 —— 现在放行成功就进入“等待手机连接”。
+        bool networkReady = _host.FirewallRulePresent;
         bool hotspot = !string.IsNullOrEmpty(_host.HotspotConflict);
 
         // 「当前设置」卡片已按需求删除：设备名称 / Wi-Fi 频段与速率 / 加密库状态 / 键盘回传
@@ -3496,7 +3502,14 @@ public partial class MainWindow : Window
                 bool r = NetworkFixer.RequestElevation(out string m);
                 return (r, m);
             });
-            await PollNetworkAsync();
+            // 防火墙/网络位置是提权进程改的，状态回读可能慢半拍：给它几次机会，
+            // 否则会出现“明明放行了、界面还显示没放行”的假象。
+            for (int i = 0; i < 3; i++)
+            {
+                await PollNetworkAsync();
+                if (_host.FirewallRulePresent) break;
+                await Task.Delay(300);
+            }
             _host.Publish(ok ? "网络已放行" : "网络放行未完成");
             if (!ok && message.Length > 0)
                 MessageBox.Show(this, message, "网络一键准备", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -3536,11 +3549,18 @@ public partial class MainWindow : Window
     {
         var s = _host.Settings;
         s.LowLatency = !s.LowLatency;
+        // 只改 LowLatency 而不改 QualityPreset 是个真 bug：用户从「高画质」点「延迟优先」，
+        // ApplyStreamPreferences 仍会按 HighQuality 申请 1080p/20Mbps，看起来点了却更卡。
+        // 两个开关必须一起改，主界面按钮和设置里的画质档位才是一回事。
+        s.QualityPreset = s.LowLatency ? "LowLatency" : "HighQuality";
         s.Save();
         _host.Miracast.LowLatency = s.LowLatency;
+        _host.Miracast.QualityPreset = s.QualityPreset;
         BtnLatency.Content = s.LowLatency ? "延迟优先" : "画质优先";
         if (_host.Miracast.ConnectionCount > 0) _ = _host.Miracast.ReapplyStreamPreferencesAsync();
-        TxtStatus.Text = s.LowLatency ? "已切到延迟优先（重连后完全生效）" : "已切到画质优先（重连后完全生效）";
+        TxtStatus.Text = s.LowLatency
+            ? "已切到延迟优先（720p/4Mbps，重连后完全生效）"
+            : "已切到画质优先（1080p，重连后完全生效）";
     }
 
     private async void SwMirror_Changed(object sender, RoutedEventArgs e)
@@ -5218,7 +5238,7 @@ public partial class MainWindow : Window
             }
 
             // AirPlay 与 Miracast 并行：安卓走 Miracast，iPhone/iPad 走 AirPlay，互不影响
-            if (_host.Settings.AutoStartAirPlay) _host.StartAirPlay();
+            if (_host.Settings.AirPlayEnabled) _host.StartAirPlay();
         }
         finally
         {

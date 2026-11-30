@@ -53,6 +53,10 @@ public static class NetworkFixer
         }
 
         string exe = Environment.ProcessPath ?? "";
+        // 调用方可能拿不到网卡名（网络刚切换/权限受限）。提权进程里再兜一次：
+        // 拿不到就不执行“设为专用”，但至少要把原因写进结果，不能静默跳过。
+        if (setPrivate && string.IsNullOrWhiteSpace(interfaceAlias))
+            interfaceAlias = NetInfo.GetLanInterface()?.Name;
         sb.AppendLine($"时间：{DateTime.Now:yyyy-MM-dd HH:mm:ss}");
         sb.AppendLine($"程序：{exe}");
         sb.AppendLine();
@@ -106,11 +110,21 @@ public static class NetworkFixer
             sb.AppendLine("[失败] 无法解析当前程序路径");
         }
 
-        if (setPrivate && !string.IsNullOrWhiteSpace(interfaceAlias))
+        if (setPrivate)
         {
-            Run("powershell",
-                $"-NoProfile -NonInteractive -Command \"Set-NetConnectionProfile -InterfaceAlias '{interfaceAlias}' -NetworkCategory Private\"",
-                $"将无线网络“{interfaceAlias}”切换为专用网络（Windows 允许被发现的必要条件）");
+            if (string.IsNullOrWhiteSpace(interfaceAlias))
+            {
+                failures++;
+                sb.AppendLine("[失败] 未能识别当前 Wi-Fi 网卡，无法切换为专用网络");
+            }
+            else
+            {
+                // 网卡名里可能有单引号：PowerShell 单引号字符串用两个单引号转义
+                string alias = interfaceAlias.Replace("'", "''");
+                Run("powershell",
+                    $"-NoProfile -NonInteractive -Command \"Set-NetConnectionProfile -InterfaceAlias '{alias}' -NetworkCategory Private\"",
+                    $"将无线网络“{interfaceAlias}”切换为专用网络（Windows 允许被发现的必要条件）");
+            }
         }
 
         if (disableHotspot)
@@ -161,7 +175,7 @@ public static class NetworkFixer
 
         string exe = Environment.ProcessPath ?? throw new InvalidOperationException("无法解析程序路径");
         string iface = NetInfo.GetLanInterface()?.Name ?? "";
-        string args = $"--fix-network{(setPrivate && !cleanupFirewallOnly ? " --private" : "")}{(disableHotspot ? " --disable-hotspot" : "")}{(cleanupFirewallOnly ? " --cleanup-firewall" : "")} --iface \"{iface}\"";
+        string args = $"--fix-network{(setPrivate && !cleanupFirewallOnly ? " --set-private" : "")}{(disableHotspot ? " --disable-hotspot" : "")}{(cleanupFirewallOnly ? " --cleanup-firewall" : "")} --iface \"{iface}\"";
 
         try
         {

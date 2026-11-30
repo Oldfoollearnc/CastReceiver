@@ -229,7 +229,9 @@ if ($Installer) {
     $iscc = $null
     foreach ($p in @(
         "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-        "$env:ProgramFiles\Inno Setup 6\ISCC.exe")) {
+        "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+        # winget 默认装到当前用户目录，不在这两个 Program Files 里
+        "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe")) {
         if (Test-Path $p) { $iscc = $p; break }
     }
     if (-not $iscc) {

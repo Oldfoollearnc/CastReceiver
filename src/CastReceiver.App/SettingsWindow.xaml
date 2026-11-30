@@ -101,7 +101,7 @@
                                 <Grid Margin="0,12,0,0">
                                     <StackPanel>
                                         <TextBlock Text="手机连接时需要本机确认" FontSize="13" />
-                                        <TextBlock Text="更安全，每次连接点一下" Style="{DynamicResource S.Desc}" Margin="0,2,0,0" />
+                                        <TextBlock Text="更安全，每次连接点一下；若 Windows 已开启「投影到此电脑」，以系统设置为准" Style="{DynamicResource S.Desc}" Margin="0,2,0,0" TextWrapping="Wrap" />
                                     </StackPanel>
                                     <ToggleButton x:Name="SwConfirm" Style="{DynamicResource S.Switch}" Checked="Setting_Changed" Unchecked="Setting_Changed" HorizontalAlignment="Right" VerticalAlignment="Center"
                                                   AutomationProperties.Name="手机连接时需要本机确认" />
@@ -118,8 +118,8 @@
                                 <Border Style="{DynamicResource S.Divider}" Margin="0,12,0,0" />
                                 <Grid Margin="0,12,0,0">
                                     <StackPanel>
-                                        <TextBlock Text="AirPlay 接收（iPhone / iPad）" FontSize="13" />
-                                        <TextBlock Text="让 iPhone / iPad 也能投屏；安卓走「无线投屏」，互不影响" Style="{DynamicResource S.Desc}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                        <TextBlock Text="支持苹果投屏（AirPlay）" FontSize="13" />
+                                        <TextBlock Text="默认关闭。不打开则完全不广播 AirPlay，iPhone / iPad 搜不到本机；安卓「无线投屏」不受影响" Style="{DynamicResource S.Desc}" Margin="0,2,0,0" TextWrapping="Wrap" />
                                     </StackPanel>
                                     <ToggleButton x:Name="SwAirPlay" Style="{DynamicResource S.Switch}" Checked="Setting_Changed" Unchecked="Setting_Changed" HorizontalAlignment="Right" VerticalAlignment="Center"
                                                   AutomationProperties.Name="AirPlay 接收" />
@@ -633,7 +633,7 @@
                                                TextWrapping="Wrap" LineHeight="21" FontFamily="{DynamicResource F.Mono}" />
                                 </Border>
                                 <TextBlock Style="{DynamicResource S.Desc}" Margin="0,12,0,0" TextWrapping="Wrap">
-                                    首次使用需放行防火墙并把当前 Wi-Fi 设为专用网络，否则手机投屏列表里看不到本机。只需做一次。
+                                    首次使用需放行防火墙；同时把当前 Wi-Fi 设为专用网络更稳妥（部分系统只在专用网络下允许被发现）。只需做一次。
                                 </TextBlock>
                                 <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
                                     <Button Content="一键放行网络（需管理员授权）" Style="{DynamicResource S.BtnPrimary}" Click="BtnFixNetwork_Click" />
