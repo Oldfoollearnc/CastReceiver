@@ -448,9 +448,8 @@ public sealed class MiracastService : IDisposable
         if (_receiver is not null)
         {
             try { _receiver.StatusChanged -= OnReceiverStatusChanged; } catch { }
-            // MiracastReceiver 没有公开的 Dispose/Close（WinRT 投影里不是 IClosable），
-            // 只能解除事件引用后交给 GC；会话对象本身已经 Dispose。
-            _receiver = null;
+            // MiracastReceiver 没有公开的 Dispose/Close，这里只解除事件引用；
+            // 保留字段本身，QueryStatus 才能如实返回“未监听”，也避免并发 Start 时读到 null。
         }
         _log.Info("miracast", "系统投屏监听已停止");
         RaiseStatus();
